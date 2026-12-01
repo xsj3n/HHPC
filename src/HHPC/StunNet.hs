@@ -52,6 +52,53 @@ bindRequestLength :: Word16
 bindRequestLength  = 0x0
 
 
+   
+
+--
+-- connectivity 
+-- 
+
+hints :: AddrInfo
+hints = defaultHints
+ { addrFamily = AF_INET
+ , addrSocketType = Datagram 
+ }
+
+stunServerNames :: [HostName]
+stunServerNames =
+  [ "stun1.l.google.com",
+    "stun2.l.google.com",
+    "stun3.l.google.com",
+    "stun4.l.google.com"
+  ]
+
+-- TODO: exmaine error handling again 
+resolve :: [HostName] -> IO [AddrInfo]
+resolve [] = throwIO $ userError "Failed to resolve STUN server domain names." 
+resolve (x:xs) = do
+  result <- try (getAddrInfo (Just hints) (Just x) (Just "19302")) :: IO (Either IOException  [AddrInfo]) 
+  case result of 
+    Left  _ -> resolve xs
+    Right r -> return r               
+      
+resolveStunAddrs :: IO AddrInfo
+resolveStunAddrs = do
+  addr <- resolve stunServerNames  
+  case (listToMaybe addr) of
+      Nothing -> throwIO impossibleError 
+      Just a -> return a
+
+--
+-- stun 
+generateTransactionId :: IO BS.ByteString
+generateTransactionId = getRandomBytes transactionIdByteSize
+
+type Value                = BS.ByteString
+type Type'                = Word16
+type Length               = Word16
+type TypeLength           = (Type', Length)
+type TotalAttributeLength = Word16
+
 data MappedAddr = MappedAddr
   { mappedIPFamily :: Word8
   , mappedPort     :: Word16
@@ -93,79 +140,57 @@ newtype Realm  = Realm BS.ByteString
 newtype Nounce = Nounce BS.ByteString
  deriving (Show)
 
-data PasswordAlgorithms = PasswordAlgorithms
-  {
-    
-  }
+data PasswordAlgorithm = PasswordAlgorithm 
 
+-- only present if error-code attribute is 420 
+newtype UnknownAttributes = UnknownAttributes [Word16]
+  deriving (Show)
+newtype Software = Software BS.ByteString
+  deriving (Show)
+type AlternateServer = MappedAddr
+newtype AlternateDomain = AlternateDomain BS.ByteString
 
-
-
-
--- data StunAttributes = StunAttributes
---   { mappedAddrs         :: Maybe [MappedAddr]
---   , xorMappedAddrs      :: Maybe [XORMappedAddr]
---   , messageIntegrity    :: Maybe MessageIntegrity
---   , messageIntegrity256 :: Maybe MessageIntegritySHA256
---   , errorCode           :: Maybe ErrorCode
---   , stunFingerprint     :: Maybe StunFingerprint
---   , realm               :: Maybe Realm
---   , nounce              :: Maybe Nounce
---   , pwdAlgorithms       :: Maybe [PasswordAlgorithms]
    
---   }
-
-data StunAttribute a
-  = MkMappedAddr          [MappedAddr]
-  | MkXorMappedAddrs      [XORMappedAddr]
-  | MkMessageIntegrity    MessageIntegrity
-  | MkMessageIntegrity256 MessageIntegritySHA256
-  | MkErrorCode           ErrorCode
-  | MkStunFingerprint     StunFingerprint
-  | MkRealm               Realm
-  | MkNounce              Nounce
-  | MkPwdAlgorithms       [PasswordAlgorithms]
-   
+data StunAttribute a where   
+  SMappedAddr           :: Type' -> Length -> BS.ByteString -> StunAttribute [MappedAddr]
+  SUsername             :: Type' -> Length -> BS.ByteString -> StunAttribute Username
+  SUserhash             :: Type' -> Length -> BS.ByteString -> StunAttribute Userhash
+  SXORMappedAddrs       :: Type' -> Length -> BS.ByteString -> StunAttribute [XORMappedAddr]
+  SMessageIntegrity     :: Type' -> Length -> BS.ByteString -> StunAttribute MessageIntegrity
+  SkMessageIntegrity256 :: Type' -> Length -> BS.ByteString -> StunAttribute MessageIntegritySHA256
+  SErrorCode            :: Type' -> Length -> BS.ByteString -> StunAttribute ErrorCode
+  SStunFingerprint      :: Type' -> Length -> BS.ByteString -> StunAttribute StunFingerprint
+  SRealm                :: Type' -> Length -> BS.ByteString -> StunAttribute Realm
+  SNounce               :: Type' -> Length -> BS.ByteString -> StunAttribute Nounce
+  SPwdAlgorithms        :: Type' -> Length -> BS.ByteString -> StunAttribute [PasswordAlgorithm]
+  SUnknownAttributes    :: Type' -> Length -> BS.ByteString -> StunAttribute [UnknownAlgoritms]
+  SSoftware             :: Type' -> Length -> BS.ByteString -> StunAttribute Software
+  SAlternateServer      :: Type' -> Length -> BS.ByteString -> StunAttribute AlternateServer
+  SAlternateDomain      :: Type' -> Length -> BS.ByteString -> StunAttribute AlternateDomain
   
+mkStunAttribute :: Type' -> Length -> BS.ByteString -> Get StunAttribute
+-- mandatory range:                    0x0000 -> 0x7FFF 
+mkStunAttribute (SMappedAddr           0x0001 len bytes) = undefined 
+mkStunAttribute (SUsername             0x0006 len bytes) = undefined 
+mkStunAttribute (SMessageIntegrity     0x0008 len bytes) = undefined
+mkStunAttribute (SErrorCode            0x0009 len bytes) = undefined
+mkStunAttribute (SUnknownAttributes    0x000A len bytes) = undefined
+mkStunAttribute (SRealm                0x0014 len bytes) = undefined
+mkStunAttribute (SNounce               0x0015 len bytes) = undefined
+mkStunAttribute (SkMessageIntegrity256 0x001C len bytes) = undefined
+mkStunAttribute (SPwdAlgorithms        0x001D len bytes) = undefined
+mkStunAttribute (SUserhash             0x001E len bytes) = undefined
+mkStunAttribute (SXORMappedAddrs       0x0020 len bytes) = undefined
+-- optional range:                     0x8000 -> 0xFFFF
+mkStunAttribute (SPwdAlgorithms        0x8002 len bytes) = undefined
+mkStunAttribute (SAlternateDomain      0x8003 len) bytes = undefined
+mkStunAttribute (SSoftware             0x8022 len bytes) = undefined
+mkStunAttribute (SAlternateServer      0x8023 len bytes) = undefined
+mkStunAttribute (SStunFingerprint      0x8028 len bytes) = undefined
+mkStunAttribute  _ len bytes = undefined 
 
 
-hints :: AddrInfo
-hints = defaultHints
- { addrFamily = AF_INET
- , addrSocketType = Datagram 
- }
-
-stunServerNames :: [HostName]
-stunServerNames =
-  [ "stun1.l.google.com",
-    "stun2.l.google.com",
-    "stun3.l.google.com",
-    "stun4.l.google.com"
-  ]
-
--- TODO: exmaine error handling again 
-resolve :: [HostName] -> IO [AddrInfo]
-resolve [] = throwIO $ userError "Failed to resolve STUN server domain names." 
-resolve (x:xs) = do
-  result <- try (getAddrInfo (Just hints) (Just x) (Just "19302")) :: IO (Either IOException  [AddrInfo]) 
-  case result of 
-    Left  _ -> resolve xs
-    Right r -> return r               
-      
-resolveStunAddrs :: IO AddrInfo
-resolveStunAddrs = do
-  addr <- resolve stunServerNames  
-  case (listToMaybe addr) of
-      Nothing -> throwIO impossibleError 
-      Just a -> return a
-
-
-generateTransactionId :: IO BS.ByteString
-generateTransactionId = getRandomBytes transactionIdByteSize
-
-
--- mandatory range: 0x0000 -> 0x7FFF 
--- optional range:  0x8000 -> 0xFFFF
+-- TODO: implement parsers for attributes now types are setup 
 
 
 stunRequest :: BS.ByteString -> BS.ByteString
@@ -185,31 +210,31 @@ stunHeaderParser = do
 
 
 
-type TypeLength = (Word16, Word16)
 stunAttributeTLParser :: Get TypeLength 
 stunAttributeTLParser = do
   atype <- getWord16be
   alen  <- getWord16be
   return (atype, alen) 
 
-type Value      = BS.ByteString 
-stunAttributeVParser :: Word16 -> Get Value 
-stunAttributeVParser len = getByteString $ fromIntegral len -- TODO: do something if a returned length is >Word16
+stunAttributeVParser :: Type' -> Length -> Get (StunAttribute a)
+stunAttributeVParser atype len = 
 
-parseTLVs :: Socket -> Word16 -> IO [a]
-parseTLVs sock totalLen = p 0 [] sock totalLen
+recvAttributes :: Socket -> TotalAttributeLength -> IO [StunAttribute a]
+recvAttributes sock totalLen = parseTLVs 0 [] totalLen
   where
-    p :: Word16 -> [a] -> Socket -> Word16 -> IO [a]
-    p bytesRead accum sock target = do    
+    parseTLVs :: Word16 -> [StunAttribute a] -> TotalAttributeLength -> IO [StunAttribute a]
+    parseTLVs bytesAccum attrAccum endLen = do    
       tlresponse <- recv sock attributeTypeLengthByteSize
       let (atype, vlen) = runGet stunAttributeTLParser $ BSL.fromStrict tlresponse
-      vresponse <- recv sock $ fromIntegral vlen 
-      let value = runGet (stunAttributeVParser vlen) $ BSL.fromStrict vresponse
-          currentRead = attributeTypeLengthByteSize + fromIntegral vlen
-      if currentRead == fromIntegral target then undefined
-      else undefined   
 
-mkStunRequest :: IO [StunAttribute a]
+      vresponse <- recv sock $ fromIntegral vlen 
+      let attrValue   = runGet (stunAttributeVParser vlen) $ BSL.fromStrict vresponse
+          currentRead = attributeTypeLengthByteSize + fromIntegral vlen
+      
+      if currentRead == fromIntegral endLen then return attrAccum 
+      else parseTLVs (bytesAccum + attributeTypeLengthByteSize + vlen) (attrValue : attrAccum)  
+
+mkStunRequest :: IO () -- should return address 
 mkStunRequest = do
   addr <- resolveStunAddrs
   sock <- socket (addrFamily addr) (addrSocketType addr) (addrProtocol addr)
@@ -218,11 +243,12 @@ mkStunRequest = do
   sendAll sock $ stunRequest tid 
 
   hresponse <- recv sock stunHeaderByteSize
-  let (mtype, totalLength, ckie, rtid) = runGet stunHeaderParser $ BSL.fromStrict hresponse
+  let (mtype, totalLen, ckie, rtid) = runGet stunHeaderParser $ BSL.fromStrict hresponse
   when (ckie /= magicCookie || rtid /= tid) $ throwIO $ userError "Bad request, transaction id or cookie is incorrect"
   when (mtype /= bindResponseType) $ throwIO $ userError "Bad request, message type is invalid"
 
-   
+  attrs <- recvAttributes sock totalLen
+  return ()  
   
 
 
