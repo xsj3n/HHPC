@@ -15,8 +15,10 @@ common warnings
 library 
     import:           warnings
     exposed-modules:
-        HHPC.StunNet
-        HHPC.Error
+        HHPC.Net
+        HHPC.Error.GeneralError
+        HHPC.Error.ParsingError
+        HHPC.Data
     hs-source-dirs:   src
     default-language: GHC2024
     build-depends:
