@@ -1,29 +1,22 @@
 {-# LANGUAGE GADTs #-}
 module HHPC.Net where
 import HHPC.Data
-import HHPC.Error.ParsingError
 import HHPC.Error.GeneralError
 import Network.Socket
 import Control.Exception (try)
 import Control.Exception.Base (IOException)
 import Data.Maybe (listToMaybe)
+import Data.ByteString.Lazy (LazyByteString, fromStrict)
+import Data.ByteString
 import qualified Data.ByteString as BS 
-import qualified Data.ByteString.Lazy as BSL 
-import Data.Binary.Put
-import Crypto.Random (getRandomBytes)
-import Data.Binary (Word32)
 import Data.Word (Word16)
-import Data.Binary.Get (Get, getWord16be, getWord32be, getByteString, runGet, skip, getWord64be, runGetOrFail, runGetIncremental, pushChunk)
 import Control.Exception (throwIO)
 import Network.Socket.ByteString (sendAll, recv)
 import Control.Monad (when)
-import Data.Binary (Word8)
-import Data.Binary (Word64)
+import Data.Binary.Get (runGet)
+import HHPC.Error.ParsingError (ParsingError)
+import Control.Monad.Except (ExceptT)
 
-
---
--- connectivity 
--- 
 
 hints :: AddrInfo
 hints = defaultHints
@@ -56,48 +49,34 @@ resolveStunAddrs = do
       Just a -> return a
 
 
--- TODO: implement parsers for attributes now types are setup 
 
-stunRequest :: BS.ByteString -> BS.ByteString
-stunRequest tid = BS.toStrict . runPut $ do
-  putWord16be bindRequestType
-  putWord16be bindRequestLength
-  putWord32be magicCookie
-  putByteString tid
-
-stunHeaderParser :: Get (Word16, Word16, Word32, BS.ByteString)
-stunHeaderParser = do
-  mtype <- getWord16be
-  len   <- getWord16be
-  ckie  <- getWord32be
-  tid   <- getByteString transactionIdByteSize
-  return (mtype, len, ckie, tid)
-
-
-
-stunAttributeTLParser :: Get TypeLength 
-stunAttributeTLParser = do
-  atype <- getWord16be
-  alen  <- getWord16be
-  return (atype, alen) 
-
-stunAttributeVParser :: Type' -> Length -> Get StunAttribute
-stunAttributeVParser atype len = undefined
-
-recvAttributes :: Socket -> TotalAttributeLength -> IO [StunAttribute]
-recvAttributes sock totalLen = parseTLVs 0 [] totalLen
+recvUntil :: Socket -> Int -> IO ByteString
+recvUntil sock target = recvUntil' target BS.empty 
   where
-    parseTLVs :: Word16 -> [StunAttribute] -> TotalAttributeLength -> IO [StunAttribute]
-    parseTLVs bytesAccum attrAccum endLen = do    
-      tlresponse <- recv sock attributeTypeLengthByteSize
-      let (atype, vlen) = runGet stunAttributeTLParser $ BSL.fromStrict tlresponse
-
-      vresponse <- recv sock $ fromIntegral vlen 
-      let attrValue   = runGet (stunAttributeVParser vlen) $ BSL.fromStrict vresponse
-          currentRead = attributeTypeLengthByteSize + fromIntegral vlen
-      
-      if currentRead == fromIntegral endLen then return attrAccum 
-      else parseTLVs (bytesAccum + attributeTypeLengthByteSize + vlen) (attrValue : attrAccum)  
+  recvUntil' :: Int -> ByteString -> IO ByteString
+  recvUntil' bytesLeft acc = do
+    bytes <- recv sock bytesLeft 
+    let b   = acc <> bytes
+        len = BS.length b  
+    if len == target then return b
+    else recvUntil' (target - len) b   
+  
+recvAttributes
+  :: Socket
+  -> TotalAttributeLength
+  -> ByteString
+  -> ExceptT Either ParsingError IO [StunAttribute]
+recvAttributes sock totalLen tid = recvTLVs 0 [] totalLen
+  where
+    recvTLVs :: Word16 -> [StunAttribute] -> TotalAttributeLength -> ExceptT Either ParsingError IO [StunAttribute]
+    recvTLVs bytesRead accu endLen = do    
+      atlresponse <- recvUntil sock attributeTypeLengthByteSize
+      case parseAttributeTL $ fromStrict atlresponse of 
+        Left e -> Left e
+        Right (atype, alen) -> do
+          vresponse  <- recvUntil sock $ fromIntegral alen
+          if bytesRead == endLen then return accu
+          else do getStunAttribute atype tid alen
 
 mkStunRequest :: IO () -- should return address 
 mkStunRequest = do
